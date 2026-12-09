@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   add, arcPctWork, Bucket, congIndex, congOf, filterLogs, gradeOf, inSpec, kgPerArc, kgPerCong, newBucket, workH,
 } from "@/lib/aggregate";
@@ -15,7 +15,16 @@ type Mode = "detail" | "summary";
 const PAGE = 100;
 
 /** 1 dòng tổng hợp = 1 thợ × 1 tháng */
-interface SumRow { key: string; month: string; welder_id: string; welder_name: string; crew_id: string; projects: string; scans: number; b: Bucket }
+interface SumRow { key: string; month: string; welder_id: string; welder_name: string; crew_id: string; projects: string; scans: number; b: Bucket; jt: Map<string, Map<string, number>> }
+const WT_ORDER = ["FW", "PJP", "CJP", "BW", "BR", "SW"];
+/** Ghi nhận mối (Joint ID không trùng) theo loại – chỉ phiên NEW */
+function addJt(jt: Map<string, Map<string, number>>, l: WeldLog, f?: JointFact) {
+  if (!f || !l.joint_id || l.session_type === "REWELD") return;
+  const t = f.j.weld_type || "N/A";
+  (jt.get(t) ?? jt.set(t, new Map()).get(t)!).set(l.joint_id, f.j.length_mm || 0);
+}
+const jtN = (jt: Map<string, Map<string, number>>, t?: string) => (t ? jt.get(t)?.size ?? 0 : Array.from(jt.values()).reduce((s, m) => s + m.size, 0));
+const jtM = (jt: Map<string, Map<string, number>>, t?: string) => (t ? Array.from(jt.get(t)?.values() ?? []) : Array.from(jt.values()).flatMap((m) => Array.from(m.values()))).reduce((s, v) => s + v, 0) / 1000;
 
 type Col<T> = { id: string; label: string; num?: boolean; get: (r: T) => number | string; render?: (r: T) => React.ReactNode; title?: string; cls?: string };
 
@@ -38,21 +47,25 @@ export default function PivotTab({ ds, filters }: { ds: Dataset; filters: Filter
     return filterLogs(ds.logs, filters).filter((l) => !q || [l.welder_id, l.welder_name, l.crew_id, l.project_id, l.machine_id, l.joint_id ?? ""].some((x) => x.toLowerCase().includes(q)));
   }, [ds, filters, search]);
 
+  const hasJ = hasJointLayer(ds);
+  const facts = useMemo(() => (hasJ ? jointFacts(ds) : new Map<string, JointFact>()), [ds, hasJ]);
   const sums = useMemo<SumRow[]>(() => {
     const m = new Map<string, SumRow & { ps: Set<string> }>();
     for (const l of logs) {
       const k = l.welder_id + "|" + l.month;
       let r = m.get(k);
-      if (!r) { r = { key: k, month: l.month, welder_id: l.welder_id, welder_name: l.welder_name, crew_id: l.crew_id, projects: "", scans: 0, b: newBucket(), ps: new Set() }; m.set(k, r); }
+      if (!r) { r = { key: k, month: l.month, welder_id: l.welder_id, welder_name: l.welder_name, crew_id: l.crew_id, projects: "", scans: 0, b: newBucket(), ps: new Set(), jt: new Map() }; m.set(k, r); }
       add(r.b, l); r.scans++; r.ps.add(l.project_id);
+      addJt(r.jt, l, l.joint_id ? facts.get(l.joint_id) : undefined);
     }
     return Array.from(m.values()).map((r) => ({ ...r, projects: Array.from(r.ps).sort().join(", ") }));
-  }, [logs]);
+  }, [logs, facts]);
+  /** Tổng toàn bảng: Joint ID không trùng (mối nhiều thợ chỉ tính 1 lần) */
+  const jtTotal = useMemo(() => { const jt = new Map<string, Map<string, number>>(); logs.forEach((l) => addJt(jt, l, l.joint_id ? facts.get(l.joint_id) : undefined)); return jt; }, [logs, facts]);
+  const wtypes = useMemo(() => { const ks = Array.from(jtTotal.keys()); return [...WT_ORDER.filter((t) => ks.includes(t)), ...ks.filter((t) => !WT_ORDER.includes(t)).sort()]; }, [jtTotal]);
 
   const total = useMemo(() => { const t = newBucket(); logs.forEach((l) => add(t, l)); return t; }, [logs]);
-  const hasJ = hasJointLayer(ds);
   const [showNorm, setShowNorm] = useState(true);
-  const facts = useMemo(() => (hasJ ? jointFacts(ds) : new Map<string, JointFact>()), [ds, hasJ]);
   const F = (l: WeldLog) => (l.joint_id ? facts.get(l.joint_id) : undefined);
   const NB = "bg-sky-50/70";
   /** PF của 1 lần quét: mối xong → MHR ĐM × kg phiên ÷ kg NEW mối; đang hàn → × kg phiên ÷ kg ĐM (tạm); REWELD → không tính */
@@ -115,6 +128,14 @@ export default function PivotTab({ ds, filters }: { ds: Dataset; filters: Filter
     { id: "welder_name", label: "Họ tên", get: (r) => r.welder_name },
     { id: "crew_id", label: "Tổ", get: (r) => r.crew_id, render: (r) => <span title={crewName(r.crew_id)}>{r.crew_id}</span> },
     { id: "project_id", label: "Dự án", get: (r) => r.projects },
+    ...(hasJ ? [
+      ...wtypes.flatMap((t) => [
+        { id: "jn_" + t, label: `${t} (mối)`, num: true, cls: NB, title: `Số mối ${t} (Joint ID không trùng, phiên NEW) thợ đã hàn trong tháng`, get: (r: SumRow) => jtN(r.jt, t), render: (r: SumRow) => jtN(r.jt, t) || <span className="text-slate-400">–</span> },
+        { id: "jm_" + t, label: `${t} (m)`, num: true, cls: NB, title: `Tổng chiều dài mối ${t} (m) theo weld map`, get: (r: SumRow) => jtM(r.jt, t), render: (r: SumRow) => jtN(r.jt, t) ? fmt(jtM(r.jt, t), 1) : <span className="text-slate-400">–</span> },
+      ] as Col<SumRow>[]),
+      { id: "jn_all", label: "Tổng mối", num: true, cls: NB, title: "Tổng số mối (Joint ID không trùng, phiên NEW)", get: (r: SumRow) => jtN(r.jt), render: (r: SumRow) => <b>{jtN(r.jt) || "–"}</b> },
+      { id: "jm_all", label: "Tổng dài (m)", num: true, cls: NB, title: "Tổng chiều dài các mối (m)", get: (r: SumRow) => jtM(r.jt), render: (r: SumRow) => <b>{jtN(r.jt) ? fmt(jtM(r.jt), 1) : "–"}</b> },
+    ] as Col<SumRow>[] : []),
     { id: "scans", label: "Số lần quét", num: true, get: (r) => r.scans },
     { id: "cong", label: "Số công", num: true, get: (r) => congOf(r.b, idx), render: (r) => fmt(congOf(r.b, idx), 1), title: idx.hasAttendance ? "Theo bảng chấm công" : "Chưa có chấm công → số ngày có IoT" },
     { id: "arc", label: "Thời gian hàn (h)", num: true, get: (r) => r.b.arc, render: (r) => fmt(r.b.arc, 1) },
@@ -165,7 +186,9 @@ export default function PivotTab({ ds, filters }: { ds: Dataset; filters: Filter
       }; })() : {}),
     }))
     : sumRows.map((r) => ({
-      month: r.month, welder_id: r.welder_id, welder_name: r.welder_name, crew_id: r.crew_id, project_id: r.projects, scans: r.scans,
+      month: r.month, welder_id: r.welder_id, welder_name: r.welder_name, crew_id: r.crew_id, project_id: r.projects,
+      ...(hasJ ? { ...Object.fromEntries(wtypes.flatMap((t) => [[`so_moi_${t}`, jtN(r.jt, t)], [`dai_m_${t}`, +jtM(r.jt, t).toFixed(3)]])), tong_so_moi: jtN(r.jt), tong_dai_m: +jtM(r.jt).toFixed(3) } : {}),
+      scans: r.scans,
       so_cong: +congOf(r.b, idx).toFixed(2), arc_on_hours: +r.b.arc.toFixed(2), idle_hours: +r.b.idle.toFixed(2), work_hours: +workH(r.b).toFixed(2),
       arc_on_pct: +arcPctWork(r.b).toFixed(1), deposited_weight_kg: +r.b.kg.toFixed(2), kg_per_arc_hour: +kgPerArc(r.b).toFixed(2),
       kg_per_cong: +kgPerCong(r.b, idx).toFixed(2), grade: gradeOf(kgPerCong(r.b, idx))?.g ?? "",
@@ -221,6 +244,7 @@ export default function PivotTab({ ds, filters }: { ds: Dataset; filters: Filter
                 <tfoot className="sticky bottom-0 font-semibold">
                   <tr>
                     <td className="td border-t-2 border-slate-300 bg-slate-100" colSpan={mode === "detail" ? (hasJ ? (showNorm ? 18 : 10) : 7) : 5}>TỔNG ({fmt(n, 0)} dòng)</td>
+                    {mode === "summary" && hasJ && <>{wtypes.map((t) => <Fragment key={t}><td className={ft} title="Joint ID không trùng – mối nhiều thợ chỉ tính 1 lần">{fmt(jtN(jtTotal, t), 0)}</td><td className={ft}>{fmt(jtM(jtTotal, t), 1)}</td></Fragment>)}<td className={ft} title="Joint ID không trùng – mối nhiều thợ chỉ tính 1 lần">{fmt(jtN(jtTotal), 0)}</td><td className={ft}>{fmt(jtM(jtTotal), 1)}</td></>}
                     {mode === "summary" && <td className={ft}>{fmt(logs.length, 0)}</td>}
                     {mode === "summary" && <td className={ft}>{fmt(congOf(total, idx), 0)}</td>}
                     <td className={ft}>{fmt(total.arc, 1)}</td>

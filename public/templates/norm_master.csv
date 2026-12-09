@@ -1,0 +1,7 @@
+﻿norm_code,description,unit,mhr_per_unit,wire_kg_per_unit,unit_cost_vnd
+FW10,Fillet leg 10,m,0.65,0.5,0
+FW12,Fillet leg 12,m,0.93,0.8,0
+BV10,Single bevel butt t=10,m,2.23,1.3,0
+BV15,Single bevel butt t=15,m,3.53,2.2,0
+BV20,Single bevel butt t=20,m,4.65,3.2,0
+PJP15,PJP t=15 (tạm tính 60% BV15),m,2.12,1.3,0

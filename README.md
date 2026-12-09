@@ -1,5 +1,7 @@
 # PTSC M&C – Welding Coordination & Welder Productivity Dashboard
 
+> Bản xem trực tuyến: https://coqzjxe.github.io/ptsc-weld-dashboard/
+
 Dashboard **frontend-only, read-only** cho Tổ Quản lý điều phối thi công & R&D. Đọc dữ liệu export từ nền tảng IoT máy hàn (CSV / Excel / JSON API) — **không ghi ngược** về IoT backend/firmware.
 
 Stack: Next.js 15 · React 19 · TypeScript · Tailwind CSS · Recharts · TanStack Table · PapaParse · ExcelJS.
